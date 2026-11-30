@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CascadeGNN Lab — Моделирование и подавление каскадов</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <div class="brand-title">CascadeGNN <span>Lab</span></div>
+        <div class="brand-sub">Графовые нейронные сети для анализа и подавления фейков / вирусов</div>
+      </div>
+    </div>
+
+    <div class="telemetry">
+      <div class="pill"><span class="pill-k">Пользователи</span><span id="stat-n" class="pill-v">—</span></div>
+      <div class="pill"><span class="pill-k">Связи</span><span id="stat-e" class="pill-v">—</span></div>
+      <div class="pill"><span class="pill-k">λ_max(A)</span><span id="stat-lmax" class="pill-v">—</span></div>
+      <div class="pill"><span class="pill-k">Порог β_c</span><span id="stat-bc" class="pill-v">—</span></div>
+      <div id="status-badge" class="status-badge">Готов</div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- ЛЕВАЯ ПАНЕЛЬ: УПРАВЛЕНИЕ -->
+    <aside class="panel panel-left">
+      <section class="card">
+        <div class="card-title">1. Социальная сеть</div>
+        <label class="field-label" for="graph-select">Датасет графа</label>
+        <select id="graph-select" class="input">
+          <option value="modular">Модульная соцсеть (сообщества + мосты)</option>
+          <option value="facebook_sub">Stanford SNAP Facebook (реальный срез)</option>
+          <option value="ba">Барабаши–Альберт (сеть с хабами)</option>
+          <option value="karate">Karate Club (34 узла, детально)</option>
+        </select>
+      </section>
+
+      <section class="card">
+        <div class="card-title">2. Модель угрозы (каскад)</div>
+        <div class="segmented" id="model-toggle">
+          <button class="seg-btn active" data-gamma="1.0">Фейк-ньюс (IC)</button>
+          <button class="seg-btn" data-gamma="0.5">Вирус (SIR)</button>
+        </div>
+
+        <div class="slider-row">
+          <span class="field-label">Заразность β</span>
+          <span id="beta-val" class="mono accent">0.20</span>
+        </div>
+        <input id="beta-slider" type="range" min="0.02" max="0.60" step="0.01" value="0.20" />
+        <div class="hint">Выше порога β_c = <span id="beta-c-hint">—</span> каскад охватывает сеть</div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">3. Стратегия защиты (блокировка)</div>
+        <label class="field-label" for="strategy-select">Алгоритм отбора узлов</label>
+        <select id="strategy-select" class="input"></select>
+        <div class="hint">Скорость расчёта: <span id="strategy-runtime" class="mono">—</span></div>
+
+        <div class="slider-row" style="margin-top: 10px;">
+          <span class="field-label">Бюджет блокировки</span>
+          <span id="budget-val" class="mono emerald">3% (7 узлов)</span>
+        </div>
+        <input id="budget-slider" type="range" min="0" max="10" step="1" value="3" />
+
+        <div class="btn-group">
+          <button id="btn-simulate" class="btn btn-primary">▶ Запустить каскад</button>
+          <button id="btn-compare" class="btn btn-secondary">⚖ GNN vs Degree</button>
+        </div>
+        <div class="btn-group" style="margin-top: 6px;">
+          <button id="btn-clear-sim" class="btn btn-ghost">Сбросить волну</button>
+          <button id="btn-clear-manual" class="btn btn-ghost">Сбросить ручные блоки</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Легенда карты</div>
+        <div class="legend-grid">
+          <div class="legend-item"><span class="dot dot-low"></span>Низкий риск</div>
+          <div class="legend-item"><span class="dot dot-high"></span>Критический мост</div>
+          <div class="legend-item"><span class="dot dot-shield"></span>Заблокирован (щит)</div>
+          <div class="legend-item"><span class="dot dot-infected"></span>Активный фейк/вирус (I)</div>
+          <div class="legend-item"><span class="dot dot-recovered"></span>Переболел / видел (R)</div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- ЦЕНТР: ИНТЕРАКТИВНЫЙ ГРАФ -->
+    <section class="viewport-wrap">
+      <div class="viewport-toolbar">
+        <div class="view-tabs">
+          <button id="view-risk" class="vtab active">Карта рисков (GNN)</button>
+          <button id="view-wave" class="vtab">Анимация каскада</button>
+        </div>
+        <div class="viewport-hint">Колесо — масштаб · Перетаскивание — панорама · Клик по узлу — карточка пользователя</div>
+      </div>
+
+      <div class="canvas-stage">
+        <canvas id="graph-canvas"></canvas>
+
+        <!-- КАРТОЧКА ПОЛЬЗОВАТЕЛЯ -->
+        <div id="user-card" class="user-card hidden">
+          <div class="uc-header">
+            <div>
+              <div class="uc-title">Пользователь #<span id="uc-id">0</span></div>
+              <div id="uc-badge" class="uc-badge">КРИТИЧЕСКИЙ МОСТ</div>
+            </div>
+            <button id="uc-close" class="uc-close" title="Закрыть">✕</button>
+          </div>
+          <div class="uc-risk-row">
+            <span>Оценка риска (<span id="uc-strat-name">GNN</span>)</span>
+            <span id="uc-risk-pct" class="mono">0%</span>
+          </div>
+          <div class="risk-bar"><div id="uc-risk-fill" class="risk-fill"></div></div>
+          <div class="uc-metrics">
+            <div><span class="m-k">Связей d_i</span><span id="uc-deg" class="m-v">—</span></div>
+            <div><span class="m-k">Кластеризация C_i</span><span id="uc-clust" class="m-v">—</span></div>
+            <div><span class="m-k">Эфф. размер E_i</span><span id="uc-eff" class="m-v">—</span></div>
+            <div><span class="m-k">Ядро k-core</span><span id="uc-core" class="m-v">—</span></div>
+          </div>
+          <div class="uc-actions">
+            <button id="uc-infect" class="btn btn-danger btn-sm">☣ Запустить отсюда</button>
+            <button id="uc-block" class="btn btn-shield btn-sm">🛡 Заблокировать</button>
+          </div>
+        </div>
+
+        <!-- ПАНЕЛЬ ПРОИГРЫВАНИЯ ВОЛНЫ -->
+        <div id="playback-bar" class="playback-bar hidden">
+          <button id="btn-play-pause" class="pb-btn">⏸</button>
+          <span class="pb-step mono">Шаг <span id="pb-t">0</span> / <span id="pb-tmax">0</span></span>
+          <input id="pb-slider" type="range" min="0" max="0" value="0" />
+          <span id="pb-live-inf" class="pb-inf mono">Заражено: 0%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ПРАВАЯ ПАНЕЛЬ: АНАЛИТИКА И ЖИВОЕ ОБУЧЕНИЕ -->
+    <aside class="panel panel-right">
+      <section class="card">
+        <div class="card-title">Эффективность подавления</div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">С защитой</div>
+            <div id="kpi-prot" class="kpi-value cyan">—</div>
+            <div id="kpi-prot-mc" class="kpi-sub">MC среднее: —</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Без защиты</div>
+            <div id="kpi-unprot" class="kpi-value crimson">—</div>
+            <div id="kpi-unprot-mc" class="kpi-sub">MC среднее: —</div>
+          </div>
+        </div>
+        <div class="kpi-banner">
+          <span>Подавление каскада (Монте-Карло)</span>
+          <span id="kpi-reduction" class="mono emerald-lg">—</span>
+        </div>
+        <div id="compare-box" class="compare-box hidden"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Динамика волны заражения I(t)</div>
+        <canvas id="wave-chart" class="mini-chart" height="125"></canvas>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Живое обучение GNN (в реальном времени)</div>
+        <div class="train-controls">
+          <select id="train-arch" class="input input-sm">
+            <option value="gcn">GCN (свёртка)</option>
+            <option value="gat">GAT (внимание)</option>
+            <option value="sage">GraphSAGE</option>
+          </select>
+          <select id="train-epochs" class="input input-sm">
+            <option value="40">40 эпох</option>
+            <option value="60" selected>60 эпох</option>
+            <option value="80">80 эпох</option>
+          </select>
+        </div>
+        <button id="btn-train-live" class="btn btn-train" style="margin-top: 8px; width: 100%;">
+          ⚡ Обучить GNN на этой сети
+        </button>
+        <div id="train-status" class="hint" style="margin-top: 6px;">
+          Нажми — и увидишь, как тепловая карта рисков учится находить мосты по эпохам!
+        </div>
+        <div class="train-metrics">
+          <div><span class="m-k">Эпоха</span><span id="tr-epoch" class="m-v mono">—</span></div>
+          <div><span class="m-k">Loss</span><span id="tr-loss" class="m-v mono">—</span></div>
+          <div><span class="m-k">Spearman ρ</span><span id="tr-spearman" class="m-v mono emerald">—</span></div>
+          <div><span class="m-k">Top-5%</span><span id="tr-top5" class="m-v mono cyan">—</span></div>
+        </div>
+        <canvas id="train-chart" class="mini-chart" height="135"></canvas>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
